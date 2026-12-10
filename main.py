@@ -51,15 +51,93 @@ def preprocessing(img):
 
     img_blured = cv2.GaussianBlur(img_gray, (3, 3), 0) # uses Gaussian blur to reduce noise and detail in the image
 
-    h_cont = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)) # creates a CLAHE object for contrast limited adaptive histogram equalization
-    enhanced = h_cont.apply(img_blured) # applies CLAHE to the blurred grayscale image
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)) # creates a CLAHE object for contrast limited adaptive histogram equalization
+    enhanced = clahe.apply(img_blured) # applies CLAHE to the blurred grayscale image
 
     # edges = cv2.Canny(enhanced, threshold1=50, threshold2=150) # applies Canny edge detection to the enhanced image(better than Sobel)
     edges = man_sobel(enhanced) # applies our custom Sobel edge detection to the enhanced image
 
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2)) # creates a rectangular structuring element for morphological operations
+    closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel) # applies morphological closing to the enhanced image to close small holes in the edges
 
+    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE) # finds contours in the closed image
+
+    output = img.copy()  # create a copy of the original image for output
+
+    height, width = closed.shape[:2]  # get height and width of the closed image
+    img_area = height * width  # calculate area of the closed image
+
+    print("\nTotal contours:", len(contours))
+
+    candidates = []
+
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour) # get bounding rectangle for each contour
+
+        area = w * h # calculate area of the bounding rectangle
+
+        if h == 0:
+            continue  # skip this contour if height is zero to avoid division by zero
+
+        aspect_ratio = w / float(h)
+
+        contour_area = cv2.contourArea(contour)
+        rectangularity = contour_area / float(area)
+
+        area_ratio = area / float(img_area)
+
+        print(
+            f"Box: {(x, y, w, h)} | "
+            f"Area: {area} | "
+            f"Ratio: {aspect_ratio:.2f} | "
+            f"Rectangularity: {rectangularity:.2f}"
+        )
+
+        # Draw every contour's bounding box in red
+        cv2.rectangle(
+            output,
+            (x, y),
+            (x + w, y + h),
+            (0, 0, 255),
+            1
+        )
+
+        # Apply filters
+        if not (0.0005 <= area_ratio <= 0.25):
+            continue
+
+        if not (1.5 <= aspect_ratio <= 7.0):
+            continue
+
+        candidates.append({
+            "box": (x, y, w, h),
+            "area": area,
+            "aspect_ratio": aspect_ratio,
+            "rectangularity": rectangularity
+        })
+
+        # Accepted candidates in green
+        cv2.rectangle(
+            output,
+            (x, y),
+            (x + w, y + h),
+            (0, 255, 0),
+            2
+        )
+
+    return candidates, output, img_gray, enhanced, edges, closed
 
 image = cv2.imread('images (1).jfif')
 
+candidates, output, gray, enhanced, edges, closed = preprocessing(image)
+
+cv2.imshow("Original", image)
+cv2.imshow("Grayscale", gray)
+cv2.imshow("Enhanced", enhanced)
+cv2.imshow("Sobel", edges)
+cv2.imshow("Morphological Closing", closed)
+cv2.imshow("Candidates", output)
+
+print("\nAccepted candidates:", len(candidates))
 
 cv2.waitKey(0)
