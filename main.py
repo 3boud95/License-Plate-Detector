@@ -97,6 +97,21 @@ def preprocessing(img):
 
     print("\nTotal contours:", len(contours))
 
+    min_width = 30
+    min_height = 8
+
+    min_area_ratio = 0.001
+    max_area_ratio = 0.15
+
+    min_aspect_ratio = 1.5
+    max_aspect_ratio = 6.0
+
+    rejected = {
+        "dimensions": 0,
+        "area_ratio": 0,
+        "aspect_ratio": 0
+    }
+
     candidates = []
 
     for contour in contours:
@@ -131,10 +146,16 @@ def preprocessing(img):
         )
 
         # Apply filters
-        if not (0.0005 <= area_ratio <= 0.25):
+        if w < min_width or h < min_height:
+            rejected["dimensions"] += 1
             continue
 
-        if not (1.5 <= aspect_ratio <= 7.0):
+        if not (min_area_ratio <= area_ratio <= max_area_ratio):
+            rejected["area_ratio"] += 1
+            continue
+
+        if not (min_aspect_ratio <= aspect_ratio <= max_aspect_ratio):
+            rejected["aspect_ratio"] += 1
             continue
 
         candidates.append({
@@ -153,22 +174,38 @@ def preprocessing(img):
             2
         )
 
+    print("\nRejected candidates:", rejected)
+    print("Accepted candidates:", len(candidates))
+    print("-------------------------------------------------")
+
     return candidates, output, img_gray, enhanced, edges, closed
 
-image = cv2.imread('images (3).jfif')
+image = cv2.imread('bmw3series_200.jpg')
+image1 = cv2.imread('images (1).jfif')
+image2 = cv2.imread('images (2).jfif')
+image3 = cv2.imread('images (3).jfif')
+image4 = cv2.imread('images (4).jfif')
+image5 = cv2.imread('images (5).jfif')
+image6 = cv2.imread('images.jfif')
 
 candidates, output, gray, enhanced, edges, closed = preprocessing(image)
+candidates1, output1, gray1, enhanced1, edges1, closed1 = preprocessing(image1)
+candidates2, output2, gray2, enhanced2, edges2, closed2 = preprocessing(image2)
+candidates3, output3, gray3, enhanced3, edges3, closed3 = preprocessing(image3)
+candidates4, output4, gray4, enhanced4, edges4, closed4 = preprocessing(image4)
+candidates5, output5, gray5, enhanced5, edges5, closed5 = preprocessing(image5)
+candidates6, output6, gray6, enhanced6, edges6, closed6 = preprocessing(image6)
 
-image2 = man_graycale(image)
-image2 = man_sobel(image2)
-
-cv2.imshow("Original sobel", image2)
-cv2.imshow("Grayscale", gray)
-cv2.imshow("Enhanced", enhanced)
-cv2.imshow("Sobel", edges)
-cv2.imshow("Morphological Closing", closed)
 cv2.imshow("Candidates", output)
 
-print("\nAccepted candidates:", len(candidates))
+cv2.imshow("Candidates2", output2)
+
+cv2.imshow("Candidates3", output3)
+
+cv2.imshow("Candidates4", output4)
+
+cv2.imshow("Candidates5", output5)
+
+cv2.imshow("Candidates6", output6)
 
 cv2.waitKey(0)
