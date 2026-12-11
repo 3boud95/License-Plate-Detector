@@ -1,6 +1,34 @@
 import cv2
 import numpy as np
 
+def man_sobel_x(image, threshold=80):
+
+    gx_mask = np.array([
+        [-1, 0, 1],
+        [-2, 0, 2],
+        [-1, 0, 1]
+    ])
+
+    padded = np.pad(image, 1, mode="edge")
+
+    gx = np.zeros_like(image, dtype=np.float32)
+
+    for i in range(3):
+        for j in range(3):
+
+            region = padded[
+                i:i + image.shape[0],
+                j:j + image.shape[1]
+            ]
+
+            gx += region * gx_mask[i, j]
+
+    edges = np.where(np.abs(gx) > threshold, 255, 0)
+
+    return edges.astype(np.uint8)
+
+
+
 def man_graycale(image):
     b, g, r = image[: ,: , 0], image[: ,: , 1], image[: ,: , 2] # (rows, columns, channels) R(0), G(1), B(2)
     gray = (0.114 * b + 0.587 * g + 0.299 * r) # that's a given formula for converting RGB to grayscale
@@ -55,9 +83,9 @@ def preprocessing(img):
     enhanced = clahe.apply(img_blured) # applies CLAHE to the blurred grayscale image
 
     # edges = cv2.Canny(enhanced, threshold1=50, threshold2=150) # applies Canny edge detection to the enhanced image(better than Sobel)
-    edges = man_sobel(enhanced) # applies our custom Sobel edge detection to the enhanced image
+    edges = man_sobel_x(enhanced) # applies our custom Sobel edge detection to the enhanced image
 
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2)) # creates a rectangular structuring element for morphological operations
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 3)) # creates a rectangular structuring element for morphological operations
     closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel) # applies morphological closing to the enhanced image to close small holes in the edges
 
     contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE) # finds contours in the closed image
@@ -127,11 +155,14 @@ def preprocessing(img):
 
     return candidates, output, img_gray, enhanced, edges, closed
 
-image = cv2.imread('images (1).jfif')
+image = cv2.imread('images (3).jfif')
 
 candidates, output, gray, enhanced, edges, closed = preprocessing(image)
 
-cv2.imshow("Original", image)
+image2 = man_graycale(image)
+image2 = man_sobel(image2)
+
+cv2.imshow("Original sobel", image2)
 cv2.imshow("Grayscale", gray)
 cv2.imshow("Enhanced", enhanced)
 cv2.imshow("Sobel", edges)
