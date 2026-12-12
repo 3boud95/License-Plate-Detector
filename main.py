@@ -1,8 +1,14 @@
+
+import os
+import json
 import cv2
 import numpy as np
 
-def man_sobel_x(image, threshold=80):
 
+
+
+def man_sobel_x(image, threshold=80):
+    """Manual Sobel (horizontal gradient) + threshold."""
     gx_mask = np.array([
         [-1, 0, 1],
         [-2, 0, 2],
@@ -10,118 +16,84 @@ def man_sobel_x(image, threshold=80):
     ])
 
     padded = np.pad(image, 1, mode="edge")
-
     gx = np.zeros_like(image, dtype=np.float32)
 
     for i in range(3):
         for j in range(3):
-
-            region = padded[
-                i:i + image.shape[0],
-                j:j + image.shape[1]
-            ]
-
+            region = padded[i:i + image.shape[0], j:j + image.shape[1]]
             gx += region * gx_mask[i, j]
 
     edges = np.where(np.abs(gx) > threshold, 255, 0)
-
     return edges.astype(np.uint8)
 
 
-
 def man_graycale(image):
-    b, g, r = image[: ,: , 0], image[: ,: , 1], image[: ,: , 2] # (rows, columns, channels) R(0), G(1), B(2)
-    gray = (0.114 * b + 0.587 * g + 0.299 * r) # that's a given formula for converting RGB to grayscale
-    return gray.astype(np.uint8) # openCv uses utf8 for intensity values (0,255)
+    """Manual BGR -> grayscale (OpenCV channel order is B, G, R)."""
+    b, g, r = image[:, :, 0], image[:, :, 1], image[:, :, 2]
+    gray = 0.114 * b + 0.587 * g + 0.299 * r
+    return gray.astype(np.uint8)
 
 
-def preprocessing(img):
+def resize_like_part1(img):
+    """Resize rule used by Part 1. All boxes live in this resized image."""
+    h, w = img.shape[:2]
+    if w > 1000:
+        scale = w / 1000
+        img = cv2.resize(img, (int(w / scale), int(h / scale)))
+    return img
 
-    height, width = img.shape[:2] # gets the height and width of the image
 
-    if width > 1000: # adjusts image dimensions if it is greater than 1000 pixels
-        scale = width / 1000
-        img = cv2.resize(img, (int(width/scale), int(height/scale)))
+def preprocessing(img, verbose=True):
+    img = resize_like_part1(img)
 
-    img_gray = man_graycale(img) # convert to grayscale using our custom function
+    img_gray = man_graycale(img)
+    img_blured = cv2.GaussianBlur(img_gray, (3, 3), 0)
 
-    img_blured = cv2.GaussianBlur(img_gray, (3, 3), 0) # uses Gaussian blur to reduce noise and detail in the image
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    enhanced = clahe.apply(img_blured)
 
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)) # creates a CLAHE object for contrast limited adaptive histogram equalization
-    enhanced = clahe.apply(img_blured) # applies CLAHE to the blurred grayscale image
+    edges = man_sobel_x(enhanced)
 
-    # edges = cv2.Canny(enhanced, threshold1=50, threshold2=150) # applies Canny edge detection to the enhanced image(better than Sobel)
-    edges = man_sobel_x(enhanced) # applies our custom Sobel edge detection to the enhanced image
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 3))
+    closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel)
 
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 3)) # creates a rectangular structuring element for morphological operations
-    closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel) # applies morphological closing to the enhanced image to close small holes in the edges
+    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL,
+                                   cv2.CHAIN_APPROX_SIMPLE)
 
-    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE) # finds contours in the closed image
+    output = img.copy()
+    height, width = closed.shape[:2]
+    img_area = height * width
 
-    output = img.copy()  # create a copy of the original image for output
+    if verbose:
+        print("\nTotal contours:", len(contours))
 
-    height, width = closed.shape[:2]  # get height and width of the closed image
-    img_area = height * width  # calculate area of the closed image
+    min_width, min_height = 30, 8
+    min_area_ratio, max_area_ratio = 0.001, 0.15
+    min_aspect_ratio, max_aspect_ratio = 1.5, 6.0
 
-    print("\nTotal contours:", len(contours))
-
-    min_width = 30
-    min_height = 8
-
-    min_area_ratio = 0.001
-    max_area_ratio = 0.15
-
-    min_aspect_ratio = 1.5
-    max_aspect_ratio = 6.0
-
-    rejected = {
-        "dimensions": 0,
-        "area_ratio": 0,
-        "aspect_ratio": 0
-    }
-
+    rejected = {"dimensions": 0, "area_ratio": 0, "aspect_ratio": 0}
     candidates = []
 
     for contour in contours:
-        x, y, w, h = cv2.boundingRect(contour) # get bounding rectangle for each contour
-
-        area = w * h # calculate area of the bounding rectangle
-
+        x, y, w, h = cv2.boundingRect(contour)
         if h == 0:
-            continue  # skip this contour if height is zero to avoid division by zero
+            continue
 
+        area = w * h
         aspect_ratio = w / float(h)
-
         contour_area = cv2.contourArea(contour)
         rectangularity = contour_area / float(area)
-
         area_ratio = area / float(img_area)
 
-        print(
-            f"Box: {(x, y, w, h)} | "
-            f"Area: {area} | "
-            f"Ratio: {aspect_ratio:.2f} | "
-            f"Rectangularity: {rectangularity:.2f}"
-        )
+        # every contour in red
+        cv2.rectangle(output, (x, y), (x + w, y + h), (0, 0, 255), 1)
 
-        # Draw every contour's bounding box in red
-        cv2.rectangle(
-            output,
-            (x, y),
-            (x + w, y + h),
-            (0, 0, 255),
-            1
-        )
-
-        # Apply filters
         if w < min_width or h < min_height:
             rejected["dimensions"] += 1
             continue
-
         if not (min_area_ratio <= area_ratio <= max_area_ratio):
             rejected["area_ratio"] += 1
             continue
-
         if not (min_aspect_ratio <= aspect_ratio <= max_aspect_ratio):
             rejected["aspect_ratio"] += 1
             continue
@@ -133,47 +105,267 @@ def preprocessing(img):
             "rectangularity": rectangularity
         })
 
-        # Accepted candidates in green
-        cv2.rectangle(
-            output,
-            (x, y),
-            (x + w, y + h),
-            (0, 255, 0),
-            2
-        )
+        # accepted in green
+        cv2.rectangle(output, (x, y), (x + w, y + h), (0, 255, 0), 2)
 
-    print("\nRejected candidates:", rejected)
-    print("Accepted candidates:", len(candidates))
-    print("-------------------------------------------------")
+    if verbose:
+        print("Rejected candidates:", rejected)
+        print("Accepted candidates:", len(candidates))
 
     return candidates, output, img_gray, enhanced, edges, closed
 
-image = cv2.imread('bmw3series_200.jpg')
-image1 = cv2.imread('images (1).jfif')
-image2 = cv2.imread('images (2).jfif')
-image3 = cv2.imread('images (3).jfif')
-image4 = cv2.imread('images (4).jfif')
-image5 = cv2.imread('images (5).jfif')
-image6 = cv2.imread('images.jfif')
 
-candidates, output, gray, enhanced, edges, closed = preprocessing(image)
-candidates1, output1, gray1, enhanced1, edges1, closed1 = preprocessing(image1)
-candidates2, output2, gray2, enhanced2, edges2, closed2 = preprocessing(image2)
-candidates3, output3, gray3, enhanced3, edges3, closed3 = preprocessing(image3)
-candidates4, output4, gray4, enhanced4, edges4, closed4 = preprocessing(image4)
-candidates5, output5, gray5, enhanced5, edges5, closed5 = preprocessing(image5)
-candidates6, output6, gray6, enhanced6, edges6, closed6 = preprocessing(image6)
+PARAMS = {
+    # hard filters
+    "min_width": 40,
+    "min_height": 12,
+    "max_width_ratio": 0.8,        # box width  / image width
+    "max_height_ratio": 0.4,       # box height / image height
+    "min_area_ratio": 0.002,
+    "max_area_ratio": 0.12,
+    "min_aspect": 1.8,
+    "max_aspect": 6.0,
+    "min_rectangularity": 0.30,
+    "min_edge_density": 0.05,
+    "max_edge_density": 0.70,
 
-cv2.imshow("Candidates", output)
+    # scoring
+    "target_aspect": 4.0,
+    "aspect_tolerance": 2.5,
+    "ideal_edge_density": 0.25,
+    "preferred_area_ratio": (0.005, 0.08),
+    "weights": {"aspect": 0.30, "rectangularity": 0.25,
+                "edge_density": 0.30, "size": 0.15},
 
-cv2.imshow("Candidates2", output2)
+    # evaluation
+    "iou_threshold": 0.5,
+}
 
-cv2.imshow("Candidates3", output3)
+GT_FILE = "ground_truth.json"
+OUT_DIR = "outputs"
 
-cv2.imshow("Candidates4", output4)
 
-cv2.imshow("Candidates5", output5)
 
-cv2.imshow("Candidates6", output6)
+def edge_density(edges, box):
+    """Fraction of edge pixels (255) inside the box."""
+    x, y, w, h = box
+    region = edges[y:y + h, x:x + w]
+    if region.size == 0:
+        return 0.0
+    return float(np.count_nonzero(region)) / region.size
 
-cv2.waitKey(0)
+
+def filter_candidates(candidates, edges, img_shape, p=PARAMS):
+    H, W = img_shape[:2]
+    img_area = H * W
+    kept = []
+    rejected = {"width_height": 0, "area": 0, "aspect": 0,
+                "rectangularity": 0, "edge_density": 0}
+
+    for c in candidates:
+        x, y, w, h = c["box"]
+        area_ratio = (w * h) / float(img_area)
+        density = edge_density(edges, c["box"])
+
+        if (w < p["min_width"] or h < p["min_height"] or
+                w > p["max_width_ratio"] * W or h > p["max_height_ratio"] * H):
+            rejected["width_height"] += 1
+        elif not (p["min_area_ratio"] <= area_ratio <= p["max_area_ratio"]):
+            rejected["area"] += 1
+        elif not (p["min_aspect"] <= c["aspect_ratio"] <= p["max_aspect"]):
+            rejected["aspect"] += 1
+        elif c["rectangularity"] < p["min_rectangularity"]:
+            rejected["rectangularity"] += 1
+        elif not (p["min_edge_density"] <= density <= p["max_edge_density"]):
+            rejected["edge_density"] += 1
+        else:
+            item = dict(c)
+            item["area_ratio"] = area_ratio
+            item["edge_density"] = density
+            kept.append(item)
+
+    return kept, rejected
+
+
+def _clip01(v):
+    return max(0.0, min(1.0, v))
+
+
+def score_candidate(c, p=PARAMS):
+    lo, hi = p["preferred_area_ratio"]
+    ar = c["area_ratio"]
+    if lo <= ar <= hi:
+        size = 1.0
+    elif ar < lo:
+        size = _clip01(ar / lo)
+    else:
+        size = _clip01(hi / ar)
+
+    parts = {
+        "aspect": _clip01(1 - abs(c["aspect_ratio"] - p["target_aspect"])
+                          / p["aspect_tolerance"]),
+        "rectangularity": _clip01(c["rectangularity"]),
+        "edge_density": _clip01(1 - abs(c["edge_density"] - p["ideal_edge_density"])
+                                / p["ideal_edge_density"]),
+        "size": size,
+    }
+    total = sum(p["weights"][k] * parts[k] for k in parts)
+    return total, parts
+
+
+def rank_candidates(candidates, edges, img_shape, p=PARAMS):
+    kept, rejected = filter_candidates(candidates, edges, img_shape, p)
+    for c in kept:
+        c["score"], c["score_parts"] = score_candidate(c, p)
+    kept.sort(key=lambda d: d["score"], reverse=True)
+    return kept, rejected
+
+
+def select_best(ranked):
+    return ranked[0]["box"] if ranked else None
+
+
+def iou(a, b):
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    x1, y1 = max(ax, bx), max(ay, by)
+    x2, y2 = min(ax + aw, bx + bw), min(ay + ah, by + bh)
+    inter = max(0, x2 - x1) * max(0, y2 - y1)
+    union = aw * ah + bw * bh - inter
+    return inter / union if union > 0 else 0.0
+
+
+def evaluate(records, thr=PARAMS["iou_threshold"]):
+    """
+    records: list of {"name", "gt", "best", "ranked"}
+    Selection level : one prediction per image (correct if IoU >= thr)
+    Candidate level : every kept candidate is a detection
+                      (TP if IoU >= thr, else FP); an image is a miss (FN)
+                      if the real plate is not among its candidates.
+    """
+    sel_tp = 0
+    cand_tp = cand_fp = cand_fn = 0
+    sel_ious = []
+
+    for r in records:
+        v = iou(r["best"], r["gt"]) if r["best"] else 0.0
+        sel_ious.append(v)
+        if v >= thr:
+            sel_tp += 1
+
+        tp = sum(1 for c in r["ranked"] if iou(c["box"], r["gt"]) >= thr)
+        cand_tp += tp
+        cand_fp += len(r["ranked"]) - tp
+        cand_fn += 0 if tp > 0 else 1
+
+    n = len(records)
+    return {
+        "images": n,
+        "iou_threshold": thr,
+        "mean_IoU_selected": float(np.mean(sel_ious)) if sel_ious else 0.0,
+        "selected_correct": sel_tp,
+        "selection_accuracy": sel_tp / n if n else 0.0,
+        "candidate_TP": cand_tp,
+        "candidate_FP": cand_fp,
+        "candidate_FN": cand_fn,
+        "candidate_precision": cand_tp / (cand_tp + cand_fp) if (cand_tp + cand_fp) else 0.0,
+        "candidate_recall": cand_tp / (cand_tp + cand_fn) if (cand_tp + cand_fn) else 0.0,
+        "per_image_IoU": {r["name"]: v for r, v in zip(records, sel_ious)},
+    }
+
+
+def draw_result(img, ranked, best, gt=None):
+    """yellow = ranked candidates, blue = ground truth, green = selected plate"""
+    out = img.copy()
+    for i, c in enumerate(ranked):
+        x, y, w, h = c["box"]
+        cv2.rectangle(out, (x, y), (x + w, y + h), (0, 255, 255), 1)
+        cv2.putText(out, f"#{i + 1} {c['score']:.2f}", (x, max(12, y - 4)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1)
+    if gt is not None:
+        x, y, w, h = gt
+        cv2.rectangle(out, (x, y), (x + w, y + h), (255, 0, 0), 2)
+    if best is not None:
+        x, y, w, h = best
+        cv2.rectangle(out, (x, y), (x + w, y + h), (0, 255, 0), 3)
+    return out
+
+def annotate_ground_truth(paths, out_json=GT_FILE):
+    """Draw the real plate with the mouse on each image, press ENTER."""
+    gt = {}
+    for p in paths:
+        img = cv2.imread(p)
+        if img is None:
+            continue
+        img = resize_like_part1(img)
+        x, y, w, h = cv2.selectROI(f"Draw plate: {p}", img, showCrosshair=False)
+        cv2.destroyAllWindows()
+        if w > 0 and h > 0:
+            gt[p] = [int(x), int(y), int(w), int(h)]
+    with open(out_json, "w") as f:
+        json.dump(gt, f, indent=2)
+    return gt
+
+
+def load_ground_truth(path=GT_FILE):
+    with open(path) as f:
+        return {k: tuple(v) for k, v in json.load(f).items()}
+
+if __name__ == "__main__":
+
+# Images[    ] ********************************************************************
+
+    IMAGES = ['bmw3series_200.jpg', 'images (1).jfif', 'images (2).jfif',
+              'images (3).jfif', 'images (4).jfif', 'images (5).jfif',
+              'images.jfif']
+
+    os.makedirs(OUT_DIR, exist_ok=True)
+
+    # first run only: draw the real plate on each image (saved to ground_truth.json)
+    if not os.path.exists(GT_FILE):
+        annotate_ground_truth(IMAGES)
+    gt = load_ground_truth()
+
+    records, handoff = [], {}
+
+    for path in IMAGES:
+        img = cv2.imread(path)
+        if img is None:
+            print("Cannot read:", path)
+            continue
+
+        candidates, part1_out, gray, enhanced, edges, closed = preprocessing(img)
+        resized = resize_like_part1(img)
+
+        ranked, rejected = rank_candidates(candidates, edges, resized.shape)
+        best = select_best(ranked)
+        handoff[path] = list(best) if best else None
+
+        print(f"\n[{path}] from Part 1: {len(candidates)} | kept by Part 2: {len(ranked)}")
+        print("  rejected by Part 2:", rejected)
+        for i, c in enumerate(ranked[:5], 1):
+            print(f"  #{i} box={c['box']} score={c['score']:.3f}")
+
+        name = os.path.basename(path)
+        vis = draw_result(resized, ranked, best, gt.get(path))
+        cv2.imwrite(f"{OUT_DIR}/part1_{name}.png", part1_out)
+        cv2.imwrite(f"{OUT_DIR}/detected_{name}.png", vis)
+
+        if path in gt:
+            records.append({"name": path, "gt": gt[path],
+                            "best": best, "ranked": ranked})
+
+    with open(f"{OUT_DIR}/selected_boxes.json", "w") as f:
+        json.dump(handoff, f, indent=2)
+
+    if records:
+        report = evaluate(records)
+        with open(f"{OUT_DIR}/evaluation_report.json", "w") as f:
+            json.dump(report, f, indent=2)
+
+        for k, v in report.items():
+            if k != "per_image_IoU":
+                print(f"{k}: {v}")
+        print("per-image IoU:")
+        for n_, v in report["per_image_IoU"].items():
+            print(f"  {n_}: {v:.3f}")
