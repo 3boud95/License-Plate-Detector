@@ -11,7 +11,7 @@ def choose_image():
 
     path = filedialog.askopenfilename(
         title="Select Car Image",
-        filetypes=[("Images", "*.jpg *.jpeg *.png *.bmp *.jfif")]
+        filetypes=[("Images", "*.jpg *.jpeg *.png *.bmp")]
     )
 
     root.destroy()
