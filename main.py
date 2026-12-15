@@ -41,8 +41,6 @@ def man_sobel_x(image, threshold=80):
 
     return edges.astype(np.uint8)
 
-
-
 def man_graycale(image):
     b, g, r = image[: ,: , 0], image[: ,: , 1], image[: ,: , 2] # (rows, columns, channels) R(0), G(1), B(2)
     gray = (0.114 * b + 0.587 * g + 0.299 * r) # that's a given formula for converting RGB to grayscale
