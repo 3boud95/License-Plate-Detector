@@ -59,18 +59,25 @@ def preprocessing(img):
 
     img_gray = man_graycale(img) # convert to grayscale using our custom function
 
-    img_blured = cv2.GaussianBlur(img_gray, (3, 3), 0) # uses Gaussian blur to reduce noise and detail in the image
+    img_blured = cv2.bilateralFilter(img_gray, 9, 75, 75) # uses Gaussian blur to reduce noise and detail in the image
 
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)) # creates a CLAHE object for contrast limited adaptive histogram equalization
     enhanced = clahe.apply(img_blured) # applies CLAHE to the blurred grayscale image
 
-    # edges = cv2.Canny(enhanced, threshold1=50, threshold2=150) # applies Canny edge detection to the enhanced image(better than Sobel)
-    edges = man_sobel_x(enhanced) # applies our custom Sobel edge detection to the enhanced image
+    # applies our custom Sobel edge detection to the enhanced image
+    edges = cv2.Canny(enhanced, threshold1=50, threshold2=150) # applies Canny edge detection to the enhanced image(better than Sobel)
+
+    cv2.imshow("edges", edges)
 
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 3)) # creates a rectangular structuring element for morphological operations
     closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel) # applies morphological closing to the enhanced image to close small holes in the edges
 
-    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE) # finds contours in the closed image
+    return closed
+
+def find_candidates(img):
+    img = preprocessing(img) # do the preprocessing steps on the image
+
+    contours, _ = cv2.findContours(img, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE) # finds contours in the closed image
 
     output = img.copy()  # create a copy of the original image for output
 
@@ -160,7 +167,7 @@ def preprocessing(img):
     print("Accepted candidates:", len(candidates))
     print("-------------------------------------------------")
 
-    return candidates, output, img_gray, enhanced, edges, closed
+    return candidates, output, closed
 
 
 image_path = choose_image()
@@ -175,12 +182,9 @@ if image is None:
 
 print("Image loaded successfully.")
 
-candidates, output, img_gray, enhanced, edges, closed = preprocessing(image)
+candidates, output, closed = preprocessing(image)
 
 cv2.imshow("Original Image", image)
-cv2.imshow("Gray Image", img_gray)
-cv2.imshow("Enhanced Image", enhanced)
-cv2.imshow("Edges", edges)
 cv2.imshow("Closed Image", closed)
 cv2.imshow("Detected Candidates", output)
 
