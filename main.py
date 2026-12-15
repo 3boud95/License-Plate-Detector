@@ -358,23 +358,6 @@ def main():
         print("No reliable plate detected.")
         return
 
-    folder = os.path.dirname(image_path)
-
-    plate_path = os.path.join(
-        folder, "extracted_plate.jpg"
-    )
-
-    detected_path = os.path.join(
-        folder, "detected_plate.jpg"
-    )
-
-    cv2.imwrite(plate_path, plate)
-    cv2.imwrite(detected_path, detected)
-
-    print("Plate extracted successfully!")
-    print("Saved:", plate_path)
-    print("Saved:", detected_path)
-
     cv2.imshow("Original - Detected Plate", detected)
     cv2.imshow("Extracted License Plate", plate)
 
