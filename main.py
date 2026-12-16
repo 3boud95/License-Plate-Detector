@@ -292,13 +292,20 @@ def select_best_candidate(candidates):
 
     return best_candidate
 
-def extract_plate(image, candidate):
+def extract_plate(image, candidate, padding=0.15):
 
     x, y, w, h = candidate["box"]
 
-    plate = image[y:y+h, x:x+w]
+    pad_x = int(w * padding)
+    pad_y = int(h * padding)
 
-    return plate
+    x1 = max(0, x - pad_x)
+    y1 = max(0, y - pad_y)
+
+    x2 = min(image.shape[1], x + w + pad_x)
+    y2 = min(image.shape[0], y + h + pad_y)
+
+    return image[y1:y2, x1:x2]
 
 def order_points(points):
 
@@ -318,7 +325,31 @@ def order_points(points):
 
 def estimate_corners(plate):
 
-    edges, _ = preprocessing(plate)
+    gray = man_graycale(plate)
+    gray = man_graycale(plate)
+
+    kernel = cv2.getStructuringElement(
+        cv2.MORPH_RECT,
+        (3, 3)
+    )
+
+    gradient = cv2.morphologyEx(
+        gray,
+        cv2.MORPH_GRADIENT,
+        kernel
+    )
+
+    _, edges = cv2.threshold(
+        gradient,
+        30,
+        255,
+        cv2.THRESH_BINARY
+    )
+
+    cv2.imshow("Morphological Gradient", gradient)
+    cv2.imshow("Gradient Threshold", edges)
+
+    cv2.imshow("Corner Edges", edges)
 
     contours, _ = cv2.findContours(
         edges,
@@ -326,40 +357,47 @@ def estimate_corners(plate):
         cv2.CHAIN_APPROX_SIMPLE
     )
 
-    if not contours:
-        return None
-
-    # Check larger contours first
     contours = sorted(
         contours,
         key=cv2.contourArea,
         reverse=True
     )
 
-    plate_area = plate.shape[0] * plate.shape[1]
+    print("\n--- CORNER DEBUG ---")
 
-    print("\n--- CORNER DETECTION DEBUG ---")
-    print("Plate dimensions:", plate.shape)
-    print("Plate area:", plate_area)
-    print("Contours found:", len(contours))
-
-    for contour in contours:
+    for i, contour in enumerate(contours[:5]):
 
         perimeter = cv2.arcLength(contour, True)
-
-        approx = cv2.approxPolyDP(
-            contour,
-            0.02 * perimeter,
-            True
-        )
-
         area = cv2.contourArea(contour)
 
-        if len(approx) == 4 and area > plate_area * 0.25:
+        print(f"\nContour {i}: area={area}")
 
-            corners = approx.reshape(4, 2)
+        for epsilon_factor in [0.02, 0.03, 0.04, 0.05]:
 
-            return order_points(corners)
+            approx = cv2.approxPolyDP(
+                contour,
+                epsilon_factor * perimeter,
+                True
+            )
+
+            if len(approx) == 4:
+                debug = plate.copy()
+
+                cv2.drawContours(
+                    debug,
+                    [approx],
+                    -1,
+                    (0, 255, 0),
+                    2
+                )
+
+                cv2.imshow(f"Contour {i} - Four Points", debug)
+                cv2.waitKey(0)
+
+            print(
+                f"Epsilon {epsilon_factor}: "
+                f"{len(approx)} points"
+            )
 
     return None
 
