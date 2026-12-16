@@ -79,7 +79,7 @@ def find_candidates(img):
 
     edge, output = preprocessing(img) # do the preprocessing steps on the image
 
-    height, width = img.shape[:2]  # get height and width of the preprocessed image
+    height, width = edge.shape[:2]  # get height and width of the preprocessed image
     img_area = height * width  # calculate area of the closed image
 
     min_width = 30
@@ -147,26 +147,6 @@ def find_candidates(img):
         if solidity < 0.50:
             continue
 
-
-        print(
-            f"Box: {(x, y, w, h)} | "
-            f"Area: {area} | "
-            f"Ratio: {aspect_ratio:.2f} | "
-            f"Rectangularity: {rectangularity:.2f}",
-            f"Solidity: {solidity:.2f} | "
-            f"Edge density: {edge_density:.2f}"
-        )
-
-        # Draw every contour's bounding box in red
-        cv2.rectangle(
-            output,
-            (x, y),
-            (x + w, y + h),
-            (0, 0, 255),
-            1
-        )
-
-
         candidates.append({
             "box": (x, y, w, h),
             "area": area,
@@ -176,21 +156,86 @@ def find_candidates(img):
             "edge_density": edge_density
         })
 
-        # Accepted candidates in green
-        cv2.rectangle(
-            output,
-            (x, y),
-            (x + w, y + h),
-            (0, 255, 0),
-            2
-        )
-
-    print("\nRejected candidates:", rejected)
     print("Accepted candidates:", len(candidates))
     print("-------------------------------------------------")
 
-    return candidates, output
+    return output, candidates, edge
 
+def filter_candidates(img, output, candidates, edge):
+    # Convert the resized original image to grayscale
+    gray = man_graycale(output)
+
+    filtered = []
+    # loop through candidates and filter them based on character score
+    for candidate in candidates:
+        x, y, w, h = candidate["box"]
+
+        print(f"Box: {(x, y, w, h)}")
+
+        # Extract candidate from grayscale image
+        candidate_crop = gray[y:y + h, x:x + w]
+
+        # Convert candidate to binary
+        binary = cv2.adaptiveThreshold(candidate_crop, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 21, 10)
+
+        # Calculate character score
+        score = character_score(binary)
+
+        if score >= 5:
+            candidate["character_score"] = score
+
+            filtered.append(candidate)
+
+            # Draw ONLY accepted candidates
+            cv2.rectangle(
+                output,
+                (x, y),
+                (x + w, y + h),
+                (0, 255, 0),
+                2
+            )
+
+            print(f"Candidate: {(x, y, w, h)} | Character score: {score}")
+
+            cv2.imshow("Original Candidate", candidate_crop)
+            cv2.imshow("Binary Candidate", binary)
+            cv2.waitKey(0)
+
+    return filtered, output
+
+def character_score(binary_crop):
+    num_labels, labels, stats, centroids = \
+        cv2.connectedComponentsWithStats(binary_crop, 8)
+
+    valid_chars = []
+
+    h, w = binary_crop.shape
+
+    for i in range(1, num_labels):
+        x, y, cw, ch, area = stats[i]
+
+        if ch == 0:
+            continue  # skip this component if height is zero to avoid division by zero
+
+        aspect = cw / ch
+
+        if (
+            0.15 <= aspect <= 0.9
+            and ch >= h * 0.35
+            and ch <= h * 0.95
+            and area >= 10
+        ):
+            valid_chars.append((x, y, cw, ch))
+
+    return len(valid_chars)
+
+def find_plate(image):
+    resized_img, candidates, edge = find_candidates(image)
+
+    filtered, final_output = filter_candidates(
+        resized_img, resized_img, candidates, edge
+    )
+    return final_output
 
 image_path = choose_image()
 
@@ -204,8 +249,8 @@ if image is None:
 
 print("Image loaded successfully.")
 
-candidates, output = find_candidates(image)
+final_output = find_plate(image)
 
-cv2.imshow("Detected Candidates", output)
+cv2.imshow("Detected Candidates", final_output)
 
 cv2.waitKey(0)
