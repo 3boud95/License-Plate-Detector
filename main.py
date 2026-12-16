@@ -186,15 +186,6 @@ def filter_candidates(img, output, candidates, edge):
 
             filtered.append(candidate)
 
-            # Draw ONLY accepted candidates
-            cv2.rectangle(
-                output,
-                (x, y),
-                (x + w, y + h),
-                (0, 255, 0),
-                2
-            )
-
             print(f"Candidate: {(x, y, w, h)} | Character score: {score}")
 
     return filtered, output
@@ -225,8 +216,24 @@ def character_score(binary_crop):
 
     return len(valid_chars)
 
+def merge_boxes(box1, box2):
+
+    x1, y1, w1, h1 = box1
+    x2, y2, w2, h2 = box2
+
+    x = min(x1, x2)
+    y = min(y1, y2)
+
+    x_max = max(x1 + w1, x2 + w2)
+    y_max = max(y1 + h1, y2 + h2)
+
+    w = x_max - x
+    h = y_max - y
+
+    return (x, y, w, h)
+
 def remove_duplicates(candidates):
-    # Sort by character score, highest first
+
     candidates = sorted(
         candidates,
         key=lambda item: item["character_score"],
@@ -237,29 +244,32 @@ def remove_duplicates(candidates):
 
     for candidate in candidates:
 
-        x, y, w, h = candidate["box"]
-
         duplicate = False
 
         for selected_candidate in selected:
 
+            x, y, w, h = candidate["box"]
             ox, oy, ow, oh = selected_candidate["box"]
 
-            ix = max(
-                0, min(x+w, ox+ow) - max(x, ox)
-            )
-
-            iy = max(
-                0, min(y+h, oy+oh) - max(y, oy)
-            )
+            ix = max(0, min(x+w, ox+ow) - max(x, ox))
+            iy = max(0, min(y+h, oy+oh) - max(y, oy))
 
             intersection = ix * iy
 
-            union = w*h + ow*oh - intersection
+            smaller_area = min(w*h, ow*oh)
 
-            iou = intersection / union if union else 0
+            containment = (
+                intersection / smaller_area
+                if smaller_area > 0 else 0
+            )
 
-            if iou > 0.45:
+            if containment > 0.85:
+
+                selected_candidate["box"] = merge_boxes(
+                    selected_candidate["box"],
+                    candidate["box"]
+                )
+
                 duplicate = True
                 break
 
@@ -268,7 +278,31 @@ def remove_duplicates(candidates):
 
     return selected
 
+def select_best_candidate(candidates):
+
+    if not candidates:
+        return None
+
+    best_candidate = max(
+        candidates,
+        key=lambda c: (
+            c["character_score"],
+            -c["box"][2] * c["box"][3]
+        )
+    )
+
+    return best_candidate
+
+def extract_plate(image, candidate):
+
+    x, y, w, h = candidate["box"]
+
+    plate = image[y:y+h, x:x+w]
+
+    return plate
+
 def find_plate(image):
+
     resized_img, candidates, edge = find_candidates(image)
 
     filtered, _ = filter_candidates(
@@ -277,11 +311,14 @@ def find_plate(image):
 
     final_candidates = remove_duplicates(filtered)
 
-    # Draw only the final candidates
-    final_output = resized_img.copy()
+    best_candidate = select_best_candidate(final_candidates)
 
-    for candidate in final_candidates:
-        x, y, w, h = candidate["box"]
+    if best_candidate is not None:
+
+        x, y, w, h = best_candidate["box"]
+
+        # Image 1: Car with green bounding box
+        final_output = resized_img.copy()
 
         cv2.rectangle(
             final_output,
@@ -291,15 +328,22 @@ def find_plate(image):
             2
         )
 
-        print(
-            f"Final box: {(x, y, w, h)} | "
-            f"Character score: {candidate['character_score']}"
-        )
+        # Image 2: Cropped license plate only
+        plate = extract_plate(resized_img, best_candidate)
+        plate = cv2.resize(plate, (400, 100))
 
-    print("Candidates before duplicate removal:", len(filtered))
-    print("Candidates after duplicate removal:", len(final_candidates))
+        # Display both images
+        cv2.imshow("Car - Detected Plate", final_output)
+        cv2.imshow("Extracted License Plate", plate)
 
-    return final_output
+        cv2.waitKey(0)
+        cv2.destroyAllWindows()
+
+        return final_output, plate
+
+    else:
+        print("No license plate detected.")
+        return None, None
 
 image_path = choose_image()
 
