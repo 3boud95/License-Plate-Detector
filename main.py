@@ -15,31 +15,38 @@ def choose_image():
     root.destroy()
     return path
 
-def man_sobel_x(image, threshold=80):
-
-    gx_mask = np.array([
+def man_sobel(image, threshold=80):
+    gx_mask = np.array([ # creates the sobel horizontal mask
         [-1, 0, 1],
         [-2, 0, 2],
         [-1, 0, 1]
     ])
 
-    padded = np.pad(image, 1, mode="edge")
+    gy_mask = np.array([ # creates the sobel vertical mask
+        [-1, -2, -1],
+        [ 0,  0,  0],
+        [ 1,  2,  1]
+    ])
 
-    gx = np.zeros_like(image, dtype=np.float32)
+    padded = np.pad(image, 1, mode="edge") # adds padding to the boarders by replicating the edge values
 
+    gx = np.zeros_like(image, dtype=np.float32) # creates an empty array for the horizontal gradient
+    gy = np.zeros_like(image, dtype=np.float32) # creates an empty array for the vertical gradient
+
+    # convolution operation
     for i in range(3):
         for j in range(3):
-
-            region = padded[
-                i:i + image.shape[0],
-                j:j + image.shape[1]
-            ]
+            region = padded[i:i + image.shape[0], j:j + image.shape[1]] # extracts the region of interest from the padded image
 
             gx += region * gx_mask[i, j]
+            gy += region * gy_mask[i, j]
 
-    edges = np.where(np.abs(gx) > threshold, 255, 0)
+    magnitude = np.sqrt(gx**2 + gy**2) # calculates the magnitude of the gradient
+    magnitude = np.clip(magnitude, 0, 255) # clips the values to the range [0, 255]
 
-    return edges.astype(np.uint8)
+    edges = np.where(magnitude > threshold, 255, 0) # applies a threshold to the magnitude to create a binary edge map
+
+    return edges.astype(np.uint8) # converts the edges to uint8 format for display
 
 def man_graycale(image):
     b, g, r = image[: ,: , 0], image[: ,: , 1], image[: ,: , 2] # (rows, columns, channels) R(0), G(1), B(2)
@@ -55,6 +62,8 @@ def preprocessing(img):
         scale = width / 1000
         img = cv2.resize(img, (int(width/scale), int(height/scale)))
 
+    output = img.copy() # creates a copy of the image to avoid modifying the original
+
     img_gray = man_graycale(img) # convert to grayscale using our custom function
 
     img_blured = cv2.bilateralFilter(img_gray, 9, 75, 75) # uses Gaussian blur to reduce noise and detail in the image
@@ -62,234 +71,179 @@ def preprocessing(img):
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)) # creates a CLAHE object for contrast limited adaptive histogram equalization
     enhanced = clahe.apply(img_blured) # applies CLAHE to the blurred grayscale image
 
-    # applies our custom Sobel edge detection to the enhanced image
-    edges = cv2.Canny(enhanced, threshold1=50, threshold2=150) # applies Canny edge detection to the enhanced image(better than Sobel)
+    edge = man_sobel(enhanced, threshold=80) # applies our custom Sobel edge detection to the enhanced image
 
-    cv2.imshow("edges", edges)
-
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 3)) # creates a rectangular structuring element for morphological operations
-    closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel) # applies morphological closing to the enhanced image to close small holes in the edges
-
-    return closed
+    return edge, output
 
 def find_candidates(img):
-    height, width = img.shape
-    image_area = width * height
+
+    edge, output = preprocessing(img) # do the preprocessing steps on the image
+
+    height, width = edge.shape[:2]  # get height and width of the preprocessed image
+    img_area = height * width  # calculate area of the closed image
+
+    min_width = 30
+    min_height = 8
+
+    min_area_ratio = 0.001
+    max_area_ratio = 0.15
+
+    min_aspect_ratio = 1.8
+    max_aspect_ratio = 10.0
+
+    rejected = {
+        "dimensions": 0,
+        "area_ratio": 0,
+        "aspect_ratio": 0
+    }
+
+    contours, _ = cv2.findContours(edge, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)  # finds contours in the preprocessed image
+    print("\nTotal contours:", len(contours))
 
     candidates = []
 
-    enhanced = cv2.createCLAHE(
-        clipLimit=2.5,
-        tileGridSize=(8, 8)
-    ).apply(img)
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour) # get bounding rectangle for each contour
 
-    blurred = cv2.bilateralFilter(
-        enhanced, 9, 75, 75
-    )
+        area = float(w * h) # calculate area of the bounding rectangle
 
-    # Different image processing methods
-    blackhat_kernel = cv2.getStructuringElement(
-        cv2.MORPH_RECT, (17, 5)
-    )
+        if h == 0:
+            continue  # skip this contour if height is zero to avoid division by zero
 
-    blackhat = cv2.morphologyEx(
-        blurred,
-        cv2.MORPH_BLACKHAT,
-        blackhat_kernel
-    )
+        aspect_ratio = w / float(h) # calculate aspect ratio of the bounding rectangle
+        area_ratio = area / float(img_area) # calculates the ratio of candidate area relative to photo
+        contour_area = cv2.contourArea(contour) # calculate area of the contour
+        rectangularity = contour_area / float(area) # calculates how much of a retangle is this shape
 
-    gradient = cv2.Sobel(
-        blackhat, cv2.CV_32F, 1, 0, ksize=3
-    )
+        hull = cv2.convexHull(contour) # calculates how convex the shape is
+        hull_area = cv2.contourArea(hull) # calculates the area of the convex hull
 
-    gradient = np.abs(gradient)
+        # is it solid or convex?
+        solidity = (contour_area / hull_area
+                    if hull_area > 0
+                    else 0)
 
-    if gradient.max() > 0:
-        gradient = (
-                gradient / gradient.max() * 255
-        ).astype(np.uint8)
+        # Thresholding
+        roi = edge[y:y + h, x:x + w]
+        edge_density = np.count_nonzero(roi) / float(w * h)
 
-    _, threshold1 = cv2.threshold(
-        gradient, 0, 255,
-        cv2.THRESH_BINARY + cv2.THRESH_OTSU
-    )
+        # --- filtersss ---
+        # minimum dimensions
+        if w < min_width or h < min_height:
+            rejected["dimensions"] += 1
+            continue
 
-    threshold2 = cv2.adaptiveThreshold(
-        blurred, 255,
-        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-        cv2.THRESH_BINARY,
-        31, 5
-    )
+        if not (min_area_ratio <= area_ratio <= max_area_ratio):
+            rejected["area_ratio"] += 1
+            continue
 
-    edges = cv2.Canny(blurred, 50, 150)
+        if not (min_aspect_ratio <= aspect_ratio <= max_aspect_ratio):
+            rejected["aspect_ratio"] += 1
+            continue
 
-    # Different closing kernels
-    masks = [threshold1, threshold2, edges]
+        if rectangularity < 0.35:
+            continue
 
-    for mask in masks:
+        if solidity < 0.50:
+            continue
 
-        for kernel_size in [(5, 3), (9, 3), (15, 5)]:
+        candidates.append({
+            "box": (x, y, w, h),
+            "area": area,
+            "aspect_ratio": aspect_ratio,
+            "rectangularity": rectangularity,
+            "solidity": solidity,
+            "edge_density": edge_density
+        })
 
-            kernel = cv2.getStructuringElement(
-                cv2.MORPH_RECT, kernel_size
+    print("Accepted candidates:", len(candidates))
+    print("-------------------------------------------------")
+
+    return output, candidates, edge
+
+def filter_candidates(img, output, candidates, edge):
+    # Convert the resized original image to grayscale
+    gray = man_graycale(output)
+
+    filtered = []
+    # loop through candidates and filter them based on character score
+    for candidate in candidates:
+        x, y, w, h = candidate["box"]
+
+        print(f"Box: {(x, y, w, h)}")
+
+        # Extract candidate from grayscale image
+        candidate_crop = gray[y:y + h, x:x + w]
+
+        # Convert candidate to binary
+        binary = cv2.adaptiveThreshold(candidate_crop, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 21, 10)
+
+        # Calculate character score
+        score = character_score(binary)
+
+        if score >= 5:
+            candidate["character_score"] = score
+
+            filtered.append(candidate)
+
+            # Draw ONLY accepted candidates
+            cv2.rectangle(
+                output,
+                (x, y),
+                (x + w, y + h),
+                (0, 255, 0),
+                2
             )
 
-            processed = cv2.morphologyEx(
-                mask,
-                cv2.MORPH_CLOSE,
-                kernel,
-                iterations=2
-            )
+            print(f"Candidate: {(x, y, w, h)} | Character score: {score}")
 
-            contours, _ = cv2.findContours(
-                processed,
-                cv2.RETR_LIST,
-                cv2.CHAIN_APPROX_SIMPLE
-            )
+    return filtered, output
 
-            for contour in contours:
+def character_score(binary_crop):
+    num_labels, labels, stats, centroids = \
+        cv2.connectedComponentsWithStats(binary_crop, 8)
 
-                x, y, w, h = cv2.boundingRect(contour)
+    valid_chars = []
 
-                area = w * h
+    h, w = binary_crop.shape
 
-                if h == 0:
-                    continue
+    for i in range(1, num_labels):
+        x, y, cw, ch, area = stats[i]
 
-                ratio = w / float(h)
+        if ch == 0:
+            continue  # skip this component if height is zero to avoid division by zero
 
-                # Accept square and rectangular plates
-                if not (0.85 <= ratio <= 6.5):
-                    continue
+        aspect = cw / ch
 
-                if area < image_area * 0.0004:
-                    continue
+        if (
+            0.15 <= aspect <= 0.9
+            and ch >= h * 0.35
+            and ch <= h * 0.95
+            and area >= 10
+        ):
+            valid_chars.append((x, y, cw, ch))
 
-                if area > image_area * 0.12:
-                    continue
+    return len(valid_chars)
 
-                if w < 35 or h < 15:
-                    continue
-
-                candidates.append((x, y, w, h))
-
-    return candidates, enhanced
-
-def calculate_plate_score(gray, box):
-
-    x, y, w, h = box
-
-    roi = gray[y:y+h, x:x+w]
-
-    if roi.size == 0:
-        return 0
-
-    # Normalize candidate
-    roi = cv2.resize(
-        roi, (200, 80)
-    )
-
-    # Contrast
-    contrast = np.std(roi) / 80.0
-    contrast = min(contrast, 1.0)
-
-    # Detect edges
-    edges = cv2.Canny(roi, 60, 160)
-
-    # Vertical projection:
-    # Plate characters normally create multiple vertical edges.
-    vertical_projection = np.sum(
-        edges > 0, axis=0
-    )
-
-    active_columns = np.sum(
-        vertical_projection > 10
-    )
-
-    vertical_score = min(
-        active_columns / 80.0, 1.0
-    )
-
-    # Count separate vertical edge groups
-    active = (vertical_projection > 10).astype(np.uint8)
-
-    groups = 0
-    inside_group = False
-
-    for value in active:
-
-        if value and not inside_group:
-            groups += 1
-            inside_group = True
-
-        elif not value:
-            inside_group = False
-
-    character_score = min(
-        groups / 12.0, 1.0
-    )
-
-    # Horizontal edge distribution
-    horizontal_projection = np.sum(
-        edges > 0, axis=1
-    )
-
-    horizontal_score = min(
-        np.count_nonzero(
-            horizontal_projection > 20
-        ) / 20.0, 1.0
-    )
-
-    # Check dark and bright regions
-    dark_pixels = np.mean(roi < 100)
-    bright_pixels = np.mean(roi > 150)
-
-    color_score = min(
-        (dark_pixels + bright_pixels) * 1.5,
-        1.0
-    )
-
-    # Aspect ratio: square plates are allowed
-    ratio = w / float(h)
-
-    if ratio < 1.5:
-        shape_score = 0.85
-    elif ratio <= 5.5:
-        shape_score = 1.0
-    else:
-        shape_score = 0.65
-
-    # Final score
-    score = (
-        vertical_score * 0.25
-        + character_score * 0.30
-        + horizontal_score * 0.10
-        + contrast * 0.15
-        + color_score * 0.10
-        + shape_score * 0.10
-    )
-
-    return score
-
-
-def remove_duplicates(results):
-
-    results.sort(
-        key=lambda item: item[0],
+def remove_duplicates(candidates):
+    # Sort by character score, highest first
+    candidates = sorted(
+        candidates,
+        key=lambda item: item["character_score"],
         reverse=True
     )
 
     selected = []
 
-    for score, box in results:
+    for candidate in candidates:
 
-        x, y, w, h = box
+        x, y, w, h = candidate["box"]
 
         duplicate = False
 
-        for old_score, old_box in selected:
+        for selected_candidate in selected:
 
-            ox, oy, ow, oh = old_box
+            ox, oy, ow, oh = selected_candidate["box"]
 
             ix = max(
                 0, min(x+w, ox+ow) - max(x, ox)
@@ -310,80 +264,42 @@ def remove_duplicates(results):
                 break
 
         if not duplicate:
-            selected.append((score, box))
+            selected.append(candidate)
 
     return selected
 
+def find_plate(image):
+    resized_img, candidates, edge = find_candidates(image)
 
-def detect_plate(image):
-
-    height, width = image.shape[:2]
-
-    gray = cv2.cvtColor(
-        image, cv2.COLOR_BGR2GRAY
+    filtered, _ = filter_candidates(
+        resized_img, resized_img, candidates, edge
     )
 
-    candidates, enhanced = find_candidates(gray)
+    final_candidates = remove_duplicates(filtered)
 
-    results = []
+    # Draw only the final candidates
+    final_output = resized_img.copy()
 
-    for box in candidates:
+    for candidate in final_candidates:
+        x, y, w, h = candidate["box"]
 
-        score = calculate_plate_score(
-            enhanced, box
+        cv2.rectangle(
+            final_output,
+            (x, y),
+            (x + w, y + h),
+            (0, 255, 0),
+            2
         )
 
-        results.append((score, box))
+        print(
+            f"Final box: {(x, y, w, h)} | "
+            f"Character score: {candidate['character_score']}"
+        )
 
-    if not results:
-        return None, None
+    print("Candidates before duplicate removal:", len(filtered))
+    print("Candidates after duplicate removal:", len(final_candidates))
 
-    results = remove_duplicates(results)
-
-    # Choose the highest scoring candidate
-    best_score, best_box = results[0]
-
-    print("Best candidate score:", round(best_score, 3))
-
-    # Reject uncertain results
-    if best_score < 0.48:
-        return None, None
-
-    x, y, w, h = best_box
-
-    # Add margin
-    margin_x = int(w * 0.05)
-    margin_y = int(h * 0.10)
-
-    x1 = max(0, x - margin_x)
-    y1 = max(0, y - margin_y)
-
-    x2 = min(width, x + w + margin_x)
-    y2 = min(height, y + h + margin_y)
-
-    plate = image[y1:y2, x1:x2].copy()
-
-    output = image.copy()
-
-    cv2.rectangle(
-        output,
-        (x1, y1),
-        (x2, y2),
-        (0, 255, 0),
-        3
-    )
-
-    cv2.putText(
-        output,
-        "LICENSE PLATE",
-        (x1, max(y1 - 10, 25)),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.8,
-        (0, 255, 0),
-        2
-    )
-
-    return output, plate
+    return final_output
 
 image_path = choose_image()
 
@@ -397,9 +313,8 @@ if image is None:
 
 print("Image loaded successfully.")
 
-candidates, output = detect_plate(image)
+final_output = find_plate(image)
 
-cv2.imshow("Original Image", image)
-cv2.imshow("Detected Candidates", output)
+cv2.imshow("Detected Candidates", final_output)
 
 cv2.waitKey(0)
