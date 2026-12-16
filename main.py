@@ -197,10 +197,6 @@ def filter_candidates(img, output, candidates, edge):
 
             print(f"Candidate: {(x, y, w, h)} | Character score: {score}")
 
-            cv2.imshow("Original Candidate", candidate_crop)
-            cv2.imshow("Binary Candidate", binary)
-            cv2.waitKey(0)
-
     return filtered, output
 
 def character_score(binary_crop):
@@ -229,12 +225,80 @@ def character_score(binary_crop):
 
     return len(valid_chars)
 
+def remove_duplicates(candidates):
+    # Sort by character score, highest first
+    candidates = sorted(
+        candidates,
+        key=lambda item: item["character_score"],
+        reverse=True
+    )
+
+    selected = []
+
+    for candidate in candidates:
+
+        x, y, w, h = candidate["box"]
+
+        duplicate = False
+
+        for selected_candidate in selected:
+
+            ox, oy, ow, oh = selected_candidate["box"]
+
+            ix = max(
+                0, min(x+w, ox+ow) - max(x, ox)
+            )
+
+            iy = max(
+                0, min(y+h, oy+oh) - max(y, oy)
+            )
+
+            intersection = ix * iy
+
+            union = w*h + ow*oh - intersection
+
+            iou = intersection / union if union else 0
+
+            if iou > 0.45:
+                duplicate = True
+                break
+
+        if not duplicate:
+            selected.append(candidate)
+
+    return selected
+
 def find_plate(image):
     resized_img, candidates, edge = find_candidates(image)
 
-    filtered, final_output = filter_candidates(
+    filtered, _ = filter_candidates(
         resized_img, resized_img, candidates, edge
     )
+
+    final_candidates = remove_duplicates(filtered)
+
+    # Draw only the final candidates
+    final_output = resized_img.copy()
+
+    for candidate in final_candidates:
+        x, y, w, h = candidate["box"]
+
+        cv2.rectangle(
+            final_output,
+            (x, y),
+            (x + w, y + h),
+            (0, 255, 0),
+            2
+        )
+
+        print(
+            f"Final box: {(x, y, w, h)} | "
+            f"Character score: {candidate['character_score']}"
+        )
+
+    print("Candidates before duplicate removal:", len(filtered))
+    print("Candidates after duplicate removal:", len(final_candidates))
+
     return final_output
 
 image_path = choose_image()
