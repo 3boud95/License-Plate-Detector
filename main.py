@@ -1,5 +1,8 @@
 import cv2
 import numpy as np
+
+import cv2
+import numpy as np
 import tkinter as tk
 from tkinter import filedialog
 
@@ -170,8 +173,6 @@ def filter_candidates(img, output, candidates, edge):
     for candidate in candidates:
         x, y, w, h = candidate["box"]
 
-        print(f"Box: {(x, y, w, h)}")
-
         # Extract candidate from grayscale image
         candidate_crop = gray[y:y + h, x:x + w]
 
@@ -185,8 +186,6 @@ def filter_candidates(img, output, candidates, edge):
             candidate["character_score"] = score
 
             filtered.append(candidate)
-
-            print(f"Candidate: {(x, y, w, h)} | Character score: {score}")
 
     return filtered, output
 
@@ -293,13 +292,141 @@ def select_best_candidate(candidates):
 
     return best_candidate
 
-def extract_plate(image, candidate):
+def extract_plate(image, candidate, padding=0.15):
 
     x, y, w, h = candidate["box"]
 
-    plate = image[y:y+h, x:x+w]
+    pad_x = int(w * padding)
+    pad_y = int(h * padding)
 
-    return plate
+    x1 = max(0, x - pad_x)
+    y1 = max(0, y - pad_y)
+
+    x2 = min(image.shape[1], x + w + pad_x)
+    y2 = min(image.shape[0], y + h + pad_y)
+
+    return image[y1:y2, x1:x2]
+
+def order_points(points):
+
+    points = np.asarray(points, dtype="float32")
+
+    ordered = np.zeros((4, 2), dtype="float32")
+
+    s = points.sum(axis=1)
+    diff = np.diff(points, axis=1)
+
+    ordered[0] = points[np.argmin(s)]       # Top-left
+    ordered[1] = points[np.argmin(diff)]    # Top-right
+    ordered[2] = points[np.argmax(s)]       # Bottom-right
+    ordered[3] = points[np.argmax(diff)]    # Bottom-left
+
+    return ordered
+
+def estimate_corners(plate):
+
+    gray = man_graycale(plate)
+    gray = man_graycale(plate)
+
+    kernel = cv2.getStructuringElement(
+        cv2.MORPH_RECT,
+        (3, 3)
+    )
+
+    gradient = cv2.morphologyEx(
+        gray,
+        cv2.MORPH_GRADIENT,
+        kernel
+    )
+
+    _, edges = cv2.threshold(
+        gradient,
+        30,
+        255,
+        cv2.THRESH_BINARY
+    )
+
+    cv2.imshow("Morphological Gradient", gradient)
+    cv2.imshow("Gradient Threshold", edges)
+
+    cv2.imshow("Corner Edges", edges)
+
+    contours, _ = cv2.findContours(
+        edges,
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_SIMPLE
+    )
+
+    contours = sorted(
+        contours,
+        key=cv2.contourArea,
+        reverse=True
+    )
+
+    print("\n--- CORNER DEBUG ---")
+
+    for i, contour in enumerate(contours[:5]):
+
+        perimeter = cv2.arcLength(contour, True)
+        area = cv2.contourArea(contour)
+
+        print(f"\nContour {i}: area={area}")
+
+        for epsilon_factor in [0.02, 0.03, 0.04, 0.05]:
+
+            approx = cv2.approxPolyDP(
+                contour,
+                epsilon_factor * perimeter,
+                True
+            )
+
+            if len(approx) == 4:
+                debug = plate.copy()
+
+                cv2.drawContours(
+                    debug,
+                    [approx],
+                    -1,
+                    (0, 255, 0),
+                    2
+                )
+
+                cv2.imshow(f"Contour {i} - Four Points", debug)
+                cv2.waitKey(0)
+
+            print(
+                f"Epsilon {epsilon_factor}: "
+                f"{len(approx)} points"
+            )
+
+    return None
+
+def perspective_transform(plate, corners):
+
+    if corners is None:
+        return None
+
+    h, w = 130, 400
+
+    destination = np.array([
+        [0, 0],
+        [w - 1, 0],
+        [w - 1, h - 1],
+        [0, h - 1]
+    ], dtype="float32")
+
+    matrix = cv2.getPerspectiveTransform(
+        corners,
+        destination
+    )
+
+    corrected = cv2.warpPerspective(
+        plate,
+        matrix,
+        (w, h)
+    )
+
+    return corrected
 
 def find_plate(image):
 
@@ -313,33 +440,61 @@ def find_plate(image):
 
     best_candidate = select_best_candidate(final_candidates)
 
-    if best_candidate is not None:
+    if best_candidate is None:
+        print("No license plate detected.")
+        return None, None, None
 
-        x, y, w, h = best_candidate["box"]
+    x, y, w, h = best_candidate["box"]
 
-        # Image 1: Car with green bounding box
-        final_output = resized_img.copy()
+    # Image 1: Car with bounding box
+    final_output = resized_img.copy()
 
-        cv2.rectangle(
-            final_output,
-            (x, y),
-            (x + w, y + h),
-            (0, 255, 0),
-            2
-        )
+    cv2.rectangle(
+        final_output,
+        (x, y),
+        (x + w, y + h),
+        (0, 255, 0),
+        2
+    )
 
-        # Image 2: Cropped license plate only
-        plate = extract_plate(resized_img, best_candidate)
-        plate = cv2.resize(plate, (400, 100))
+    # Image 2: Extracted plate
+    plate = extract_plate(resized_img, best_candidate)
 
-        # Display both images
-        cv2.imshow("Car - Detected Plate", final_output)
-        cv2.imshow("Extracted License Plate", plate)
+    # Estimate corners
+    corners = estimate_corners(plate)
+    print("detected corners:", corners)
 
-        cv2.waitKey(0)
-        cv2.destroyAllWindows()
+    if corners is not None:
 
-        return final_output, plate
+        # Draw estimated corners for debugging
+        corner_debug = plate.copy()
+
+        for point in corners:
+            cv2.circle(
+                corner_debug,
+                tuple(point.astype(int)),
+                5,
+                (0, 0, 255),
+                -1
+            )
+
+        # Image 3: Perspective-corrected plate
+        corrected = perspective_transform(plate, corners)
+
+        cv2.imshow("Estimated Corners", corner_debug)
+        cv2.imshow("Corrected Plate", corrected)
+
+    else:
+        print("Could not estimate plate corners.")
+        corrected = None
+
+    cv2.imshow("Car - Detected Plate", final_output)
+    cv2.imshow("Extracted Plate", plate)
+
+    cv2.waitKey(0)
+    cv2.destroyAllWindows()
+
+    return final_output, plate, corrected
 
     else:
         print("No license plate detected.")
@@ -348,17 +503,19 @@ def find_plate(image):
 image_path = choose_image()
 
 if not image_path:
+
     print("No image selected.")
 
-image = cv2.imread(image_path)
+else:
 
-if image is None:
-    print("Cannot read image.")
+    image = cv2.imread(image_path)
 
-print("Image loaded successfully.")
+    if image is None:
 
-final_output = find_plate(image)
+        print("Cannot read image.")
 
-cv2.imshow("Detected Candidates", final_output)
+    else:
 
-cv2.waitKey(0)
+        print("Image loaded successfully.")
+
+        final_output, plate, corrected = find_plate(image)
