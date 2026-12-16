@@ -62,6 +62,8 @@ def preprocessing(img):
         scale = width / 1000
         img = cv2.resize(img, (int(width/scale), int(height/scale)))
 
+    output = img.copy() # creates a copy of the image to avoid modifying the original
+
     img_gray = man_graycale(img) # convert to grayscale using our custom function
 
     img_blured = cv2.bilateralFilter(img_gray, 9, 75, 75) # uses Gaussian blur to reduce noise and detail in the image
@@ -69,33 +71,16 @@ def preprocessing(img):
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)) # creates a CLAHE object for contrast limited adaptive histogram equalization
     enhanced = clahe.apply(img_blured) # applies CLAHE to the blurred grayscale image
 
-    # ---------------------- canny edge detection ----------------------
-    edges = cv2.Canny(enhanced, threshold1=50, threshold2=150) # applies Canny edge detection to the enhanced image(better than Sobel)
-
-    cv2.imshow("edges", edges)
-    # ----------------------- manual Sobel edge detection -----------------------
-
     edge = man_sobel(enhanced, threshold=80) # applies our custom Sobel edge detection to the enhanced image
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9)) # creates a rectangular structuring element for morphological operations
 
-    opened = cv2.morphologyEx(edge, cv2.MORPH_OPEN, kernel) # applies morphological closing to the enhanced image to close small holes in the edges
-    cv2.imshow("man_sobel", edge)
-
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 3)) # creates a rectangular structuring element for morphological operations
-    closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel) # applies morphological closing to the enhanced image to close small holes in the edges
-
-    return edge
+    return edge, output
 
 def find_candidates(img):
-    output = img.copy()  # create a copy of the original image for output
-    img = preprocessing(img) # do the preprocessing steps on the image
 
-    contours, _ = cv2.findContours(img, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE) # finds contours in the closed image
+    edge, output = preprocessing(img) # do the preprocessing steps on the image
 
-    height, width = img.shape[:2]  # get height and width of the closed image
+    height, width = img.shape[:2]  # get height and width of the preprocessed image
     img_area = height * width  # calculate area of the closed image
-
-    print("\nTotal contours:", len(contours))
 
     min_width = 30
     min_height = 8
@@ -103,8 +88,8 @@ def find_candidates(img):
     min_area_ratio = 0.001
     max_area_ratio = 0.15
 
-    min_aspect_ratio = 1.5
-    max_aspect_ratio = 6.0
+    min_aspect_ratio = 1.8
+    max_aspect_ratio = 10.0
 
     rejected = {
         "dimensions": 0,
@@ -112,40 +97,38 @@ def find_candidates(img):
         "aspect_ratio": 0
     }
 
+    contours, _ = cv2.findContours(edge, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)  # finds contours in the preprocessed image
+    print("\nTotal contours:", len(contours))
+
     candidates = []
 
     for contour in contours:
         x, y, w, h = cv2.boundingRect(contour) # get bounding rectangle for each contour
 
-        area = w * h # calculate area of the bounding rectangle
+        area = float(w * h) # calculate area of the bounding rectangle
 
         if h == 0:
             continue  # skip this contour if height is zero to avoid division by zero
 
-        aspect_ratio = w / float(h)
+        aspect_ratio = w / float(h) # calculate aspect ratio of the bounding rectangle
+        area_ratio = area / float(img_area) # calculates the ratio of candidate area relative to photo
+        contour_area = cv2.contourArea(contour) # calculate area of the contour
+        rectangularity = contour_area / float(area) # calculates how much of a retangle is this shape
 
-        contour_area = cv2.contourArea(contour)
-        rectangularity = contour_area / float(area)
+        hull = cv2.convexHull(contour) # calculates how convex the shape is
+        hull_area = cv2.contourArea(hull) # calculates the area of the convex hull
 
-        area_ratio = area / float(img_area)
+        # is it solid or convex?
+        solidity = (contour_area / hull_area
+                    if hull_area > 0
+                    else 0)
 
-        print(
-            f"Box: {(x, y, w, h)} | "
-            f"Area: {area} | "
-            f"Ratio: {aspect_ratio:.2f} | "
-            f"Rectangularity: {rectangularity:.2f}"
-        )
+        # Thresholding
+        roi = edge[y:y + h, x:x + w]
+        edge_density = np.count_nonzero(roi) / float(w * h)
 
-        # Draw every contour's bounding box in red
-        cv2.rectangle(
-            output,
-            (x, y),
-            (x + w, y + h),
-            (0, 0, 255),
-            1
-        )
-
-        # Apply filters
+        # --- filtersss ---
+        # minimum dimensions
         if w < min_width or h < min_height:
             rejected["dimensions"] += 1
             continue
@@ -158,11 +141,39 @@ def find_candidates(img):
             rejected["aspect_ratio"] += 1
             continue
 
+        if rectangularity < 0.35:
+            continue
+
+        if solidity < 0.50:
+            continue
+
+
+        print(
+            f"Box: {(x, y, w, h)} | "
+            f"Area: {area} | "
+            f"Ratio: {aspect_ratio:.2f} | "
+            f"Rectangularity: {rectangularity:.2f}",
+            f"Solidity: {solidity:.2f} | "
+            f"Edge density: {edge_density:.2f}"
+        )
+
+        # Draw every contour's bounding box in red
+        cv2.rectangle(
+            output,
+            (x, y),
+            (x + w, y + h),
+            (0, 0, 255),
+            1
+        )
+
+
         candidates.append({
             "box": (x, y, w, h),
             "area": area,
             "aspect_ratio": aspect_ratio,
-            "rectangularity": rectangularity
+            "rectangularity": rectangularity,
+            "solidity": solidity,
+            "edge_density": edge_density
         })
 
         # Accepted candidates in green
@@ -195,7 +206,6 @@ print("Image loaded successfully.")
 
 candidates, output = find_candidates(image)
 
-cv2.imshow("Original Image", image)
 cv2.imshow("Detected Candidates", output)
 
 cv2.waitKey(0)
