@@ -496,6 +496,9 @@ def find_plate(image):
 
     return final_output, plate, corrected
 
+    else:
+        print("No license plate detected.")
+        return None, None
 
 image_path = choose_image()
 
